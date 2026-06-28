@@ -163,6 +163,14 @@ class BacktestEngine:
                      stock_code: str = "unknown", stock_name: str = "未知") -> BacktestResult:
         """执行回测"""
 
+        # 兼容 date / datetime 列名（分钟线用 datetime）
+        df = df.copy()
+        if "date" not in df.columns and "datetime" in df.columns:
+            df["date"] = df["datetime"]
+        signals_df = signals_df.copy()
+        if "date" not in signals_df.columns and "datetime" in signals_df.columns:
+            signals_df["date"] = signals_df["datetime"]
+
         capital = self.initial_capital
         self.trades = []
 
