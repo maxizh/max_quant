@@ -87,13 +87,17 @@ class BacktestResult:
 
 
 class BacktestEngine:
-    """回测引擎 v2.2 — 支持多策略切换"""
+    """回测引擎 v2.3 — 支持日线+分钟级回测"""
 
+    # 日线默认交易成本
     COMMISSION_RATE = 0.00025
     STAMP_TAX_RATE = 0.001
-    SLIPPAGE = 0.001
+    SLIPPAGE_PCT = 0.001   # 日线滑点 0.1%
     MIN_COMMISSION = 5.0
     RF_ANNUAL = 0.015
+
+    # 分钟级滑点（点差基准，A股 tick=0.01）
+    MINUTE_SLIPPAGE_TICKS = 2  # 2个tick滑点
 
     def __init__(self,
                  initial_capital: float = 100000.0,
@@ -106,7 +110,8 @@ class BacktestEngine:
                  trailing_atr_mult: float = 2.0,
                  max_positions: int = 3,
                  max_position_pct: float = 95.0,
-                 strategy_type: str = "mean_reversion"):  # "mean_reversion" or "trend_following"
+                 strategy_type: str = "mean_reversion",
+                 bar_freq: str = "1d"):  # "1d"|"5min"|"15min"|"1min"
         self.initial_capital = initial_capital
         self.buy_threshold = buy_threshold
         self.sell_threshold = sell_threshold
@@ -118,6 +123,18 @@ class BacktestEngine:
         self.max_positions = max_positions
         self.max_position_pct = max_position_pct
         self.strategy_type = strategy_type
+        self.bar_freq = bar_freq
+
+        # 年化因子
+        if bar_freq == "1d":
+            self.annual_factor = 252
+        elif bar_freq in ("5min", "15min"):
+            # 每天~48个5min bar 或 ~16个15min bar，实际交易约240min/天
+            self.annual_factor = 252 * (4 if bar_freq == "15min" else 12)  # 保守估计
+        elif bar_freq == "1min":
+            self.annual_factor = 252 * 60  # 保守：每天60个有效分钟bar
+        else:
+            self.annual_factor = 252
 
         self.trades: List[TradeRecord] = []
 
@@ -127,6 +144,20 @@ class BacktestEngine:
         if not is_buy:
             comm += amount * self.STAMP_TAX_RATE
         return max(comm, self.MIN_COMMISSION)
+
+    def _exec_price(self, close: float, is_buy: bool) -> float:
+        """
+        根据 bar_freq 计算执行价（含滑点）
+        - 日线：百分比滑点（SLIPPAGE_PCT）
+        - 分钟线：固定点差滑点（MINUTE_SLIPPAGE_TICKS × 0.01）
+        """
+        if self.bar_freq == "1d":
+            pct = self.SLIPPAGE_PCT
+            return close * (1 + pct) if is_buy else close * (1 - pct)
+        else:
+            # 分钟线：tick级滑点（A股最小变动单位 0.01）
+            tick_slippage = self.MINUTE_SLIPPAGE_TICKS * 0.01
+            return close + tick_slippage if is_buy else close - tick_slippage
 
     def run_backtest(self, df: pd.DataFrame, signals_df: pd.DataFrame,
                      stock_code: str = "unknown", stock_name: str = "未知") -> BacktestResult:
@@ -246,7 +277,8 @@ class BacktestEngine:
                     exit_reason = f"信号反转(评分{current_score:.0f})"
 
                 if should_exit:
-                    gross_exit = shares * close * (1 - self.SLIPPAGE)
+                    exec_price = self._exec_price(close, False)
+                    gross_exit = shares * exec_price
                     exit_comm = self.calc_roundtrip_cost(gross_exit, False)
                     net_exit = gross_exit - exit_comm
 
@@ -290,13 +322,13 @@ class BacktestEngine:
                 max_shares_by_risk = max_loss_per_trade / stop_distance
 
                 # 资金约束: 最多花 available capital * max_position_pct%
-                max_shares_by_capital = capital * (self.max_position_pct / 100) / (close * (1 + self.SLIPPAGE))
+                max_shares_by_capital = capital * (self.max_position_pct / 100) / self._exec_price(close, True)
 
                 shares = int(min(max_shares_by_risk, max_shares_by_capital) / 100) * 100
                 if shares < 100:
                     continue
 
-                buy_price = close * (1 + self.SLIPPAGE)
+                buy_price = self._exec_price(close, True)
                 gross_entry = shares * buy_price
                 entry_comm = self.calc_roundtrip_cost(gross_entry, True)
                 actual_cost = gross_entry + entry_comm
@@ -324,7 +356,8 @@ class BacktestEngine:
         # ── 期末平仓 ──
         final_close = df["close"].iloc[-1] if len(df) > 0 else 0
         for p in positions:
-            gross_exit = p["shares"] * final_close * (1 - self.SLIPPAGE)
+            exec_price = self._exec_price(final_close, False)
+            gross_exit = p["shares"] * exec_price
             exit_comm = self.calc_roundtrip_cost(gross_exit, False)
             net_exit = gross_exit - exit_comm
 
