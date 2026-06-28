@@ -1,0 +1,63 @@
+{
+  "name": "max-quant-proj",
+  "version": "1.0.0",
+  "description": "Max Quant - macOS Desktop Quantitative Trading App",
+  "main": "src/electron/main.js",
+  "author": "Max",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron src/electron/main.js",
+    "build": "python3 build/build_app.py",
+    "build:mac": "electron-builder --mac",
+    "server": "cd src/python && python3 app_server.py --port 58126",
+    "dev": "concurrently \"npm run server\" \"npm run start\""
+  },
+  "build": {
+    "appId": "com.maxquant.trenddashboard",
+    "productName": "max_quant",
+    "directories": {
+      "output": "dist",
+      "buildResources": "src/assets"
+    },
+    "files": [
+      "src/electron/main.js",
+      "src/electron/preload.js",
+      "src/renderer/**/*",
+      "src/python/**/*",
+      "node_modules/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "src/python",
+        "to": "python"
+      },
+      {
+        "from": "src/assets",
+        "to": "assets"
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.finance",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": ["arm64", "x64"]
+        }
+      ],
+      "icon": "src/assets/icon.icns",
+      "darkModeSupport": true,
+      "hardenedRuntime": true,
+      "extendInfo": {
+        "LSUIElement": false
+      }
+    },
+    "dmg": {
+      "title": "max_quant",
+      "icon": "src/assets/icon.icns"
+    }
+  },
+  "devDependencies": {
+    "electron": "^33.4.11",
+    "electron-builder": "^25.1.8"
+  }
+}
