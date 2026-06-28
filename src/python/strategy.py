@@ -541,11 +541,17 @@ class TrendStrategy:
             position_suggestion=pos_suggest,
         )
 
-    def generate_historical_signals(self, df: pd.DataFrame) -> pd.DataFrame:
-        """为历史数据逐行生成信号（用于回测）"""
+    def generate_historical_signals(self, df: pd.DataFrame, warmup: int = 0) -> pd.DataFrame:
+        """为历史数据逐行生成信号（用于回测）
+        
+        Args:
+            df: 已计算好技术指标的 DataFrame
+            warmup: 热身期（前warmup根bar只计算不输出信号，默认0=自动用min_bars）
+        """
         results = []
         min_bars = max(260, self.boll_n * 2, self.rsi_period * 5)
-        for i in range(min_bars, len(df)):
+        start_idx = max(min_bars, warmup) if warmup > 0 else min_bars
+        for i in range(start_idx, len(df)):
             sub_df = df.iloc[:i+1].copy()
             try:
                 sig = self.generate_signal(sub_df)

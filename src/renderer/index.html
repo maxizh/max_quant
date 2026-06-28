@@ -97,7 +97,13 @@
     <aside id="right-panel">
       <!-- Strategy Analysis -->
       <div class="panel-section">
-        <h3 class="panel-title">📈 策略分析</h3>
+        <h3 class="panel-title">📈 策略分析
+          <select id="strategy-selector" style="margin-left:auto;font-size:12px;background:#0f172a;color:#e2e8f0;border:1px solid #1e3a5f;border-radius:4px;padding:3px 8px;cursor:pointer;">
+            <option value="adaptive">自适应(默认)</option>
+            <option value="mean_reversion">均值回归</option>
+            <option value="trend_following">趋势跟踪</option>
+          </select>
+        </h3>
         <div id="strategy-detail">
           <div class="strategy-score-ring" id="score-ring">
             <svg viewBox="0 0 120 120">
@@ -178,6 +184,6 @@
 
   <!-- ECharts (local) -->
   <script src="echarts.min.js?v=3.0.3"></script>
-  <script src="dashboard.js?v=3.0.5"></script>
+  <script src="dashboard.js?v=3.0.6"></script>
 </body>
 </html>

@@ -16,7 +16,9 @@ from flask import Flask, jsonify, request, send_from_directory
 
 from data_fetcher import DataFetcher
 from indicators import compute_all_indicators
-from strategy import TrendStrategy
+from strategy import TrendStrategy as MeanReversionStrategy
+from trend_following_strategy import TrendFollowingStrategy
+from adaptive_strategy import AdaptiveStrategyRouter
 from backtest import BacktestEngine
 
 logging.basicConfig(level=logging.INFO, format='[Flask] %(levelname)s %(message)s')
@@ -52,7 +54,18 @@ DATA_DIR.mkdir(exist_ok=True)
 
 # ── Global instances ──
 fetcher = DataFetcher(cache_dir=str(DATA_DIR))
-strategy = TrendStrategy()
+strategies = {
+    "mean_reversion": MeanReversionStrategy(),
+    "trend_following": TrendFollowingStrategy(),
+    "adaptive": AdaptiveStrategyRouter(),
+}
+DEFAULT_STRATEGY = "adaptive"  # N1优化：默认用自适应策略
+
+def get_strategy(strategy_type: str = None):
+    """获取策略实例（支持query参数切换）"""
+    st = strategy_type or DEFAULT_STRATEGY
+    return strategies.get(st, strategies[DEFAULT_STRATEGY])
+
 backtest_engine = BacktestEngine(
     initial_capital=100000,
     buy_threshold=58, sell_threshold=42,
@@ -165,14 +178,14 @@ def list_stocks():
                 continue
             df = pd.read_csv(cache_path, parse_dates=["date"])
             df_ind = compute_all_indicators(df)
-            sig = strategy.generate_signal(df_ind)
+            sig = get_strategy().generate_signal(df_ind)
             stocks.append({
                 "code": code, "name": name,
                 "price": safe_value(float(df["close"].iloc[-1]), 0),
                 "data_count": len(df),
                 "start_date": str(df["date"].iloc[0])[:10],
                 "end_date": str(df["date"].iloc[-1])[:10],
-                "signal": sig.to_dict(),
+                "signal": sig.to_dict() if hasattr(sig, 'to_dict') else sig,
             })
         except Exception as e:
             logger.error(f"Error {code}: {e}")
@@ -208,19 +221,23 @@ def get_kline(code):
 @app.route('/api/signal/<code>')
 def get_signal(code):
     try:
+        strategy_type = request.args.get('strategy', DEFAULT_STRATEGY)
+        st = get_strategy(strategy_type)
         cache_path = DATA_DIR / f"daily_{code}_qfq.csv"
         if not cache_path.exists(): return jsonify({"error":"No data"}), 404
         df = pd.read_csv(cache_path, parse_dates=["date"])
         df_ind = compute_all_indicators(df)
-        sig = strategy.generate_signal(df_ind)
-        sig_history = strategy.generate_historical_signals(df_ind)
+        sig = st.generate_signal(df_ind)
+        sig_history = st.generate_historical_signals(df_ind)
         recent_scores = []
         for _, row in sig_history.tail(60).iterrows():
             recent_scores.append({
                 "date": str(row["date"])[:10] if "date" in row else "",
                 "score": safe_value(row.get("score"), 0),
             })
-        return jsonify({"code": code, "signal": sig.to_dict(), "score_history": recent_scores})
+        return jsonify({"code": code, "strategy": strategy_type,
+                        "signal": sig.to_dict() if hasattr(sig, 'to_dict') else sig,
+                        "score_history": recent_scores})
     except Exception as e:
         logger.error(f"signal {code}: {e}")
         return jsonify({"error": str(e)}), 500
@@ -230,11 +247,13 @@ def get_signal(code):
 def get_backtest(code):
     """回测结果 + 买卖信号点（用于K线标记）"""
     try:
+        strategy_type = request.args.get('strategy', DEFAULT_STRATEGY)
+        st = get_strategy(strategy_type)
         cache_path = DATA_DIR / f"daily_{code}_qfq.csv"
         if not cache_path.exists(): return jsonify({"error":"No data"}), 404
         df = pd.read_csv(cache_path, parse_dates=["date"])
         df_ind = compute_all_indicators(df)
-        signals = strategy.generate_historical_signals(df_ind)
+        signals = st.generate_historical_signals(df_ind)
         bt = backtest_engine.run_backtest(df_ind, signals, code, fetcher.get_stock_name(code))
 
         # Signal markers for K-line chart
@@ -304,7 +323,7 @@ def get_guidance(code):
 
         df = pd.read_csv(cache_path, parse_dates=["date"])
         df_ind = compute_all_indicators(df)
-        sig = strategy.generate_signal(df_ind)
+        sig = get_strategy().generate_signal(df_ind)
 
         last_row = df_ind.iloc[-1]
         current_price = float(last_row["close"])
@@ -694,7 +713,7 @@ def get_dashboard():
                 if not cache_path.exists(): continue
                 df = pd.read_csv(cache_path, parse_dates=["date"])
                 df_ind = compute_all_indicators(df)
-                sig = strategy.generate_signal(df_ind)
+                sig = get_strategy().generate_signal(df_ind)
                 kline = df_to_records(df_ind.tail(500), [
                     "date","open","high","low","close","volume",
                     "ma5","ma10","ma20","ma60",
@@ -704,7 +723,7 @@ def get_dashboard():
                 ])
                 stocks_data.append({
                     "code": code, "name": name,
-                    "kline": kline, "signal": sig.to_dict(),
+                    "kline": kline, "signal": sig.to_dict() if hasattr(sig, 'to_dict') else sig,
                     "data_count": len(df),
                     "start_date": str(df["date"].iloc[0])[:10],
                     "end_date": str(df["date"].iloc[-1])[:10],

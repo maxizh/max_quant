@@ -5,14 +5,27 @@
    ═══════════════════════════════════════════════════ */
 
 // ── State ──
-console.log('[QuantTrend] dashboard.js v3.0.3');
+console.log('[QuantTrend] dashboard.js v3.0.6');
 const state = {
   stocks: {},
   activeCode: null,
   klineRange: 120,
   charts: {},
   connected: false,
-  positions: {},  // 持仓数据（从后端加载）
+  positions: {},
+  currentStrategy: 'adaptive', // 默认自适应
+};
+
+// 策略选择器
+function getCurrentStrategy() {
+  const sel = document.getElementById('strategy-selector');
+  return sel ? sel.value : state.currentStrategy;
+}
+function onStrategyChange() {
+  state.currentStrategy = getCurrentStrategy();
+  loadData();  // 重新加载看板数据
+  if (state.activeCode) loadBacktest(state.activeCode);
+}
   // Intraday / replay
   activeChart: 'daily',  // 'daily' or 'intraday'
   intradayData: null,     // {code, date, minutes: [...], open, high, low, last_price}
@@ -64,6 +77,12 @@ async function init() {
   });
 
   document.getElementById('btn-refresh').addEventListener('click', refreshAllData);
+  // 策略选择器
+  const strategySel = document.getElementById('strategy-selector');
+  if (strategySel) {
+    strategySel.addEventListener('change', onStrategyChange);
+    state.currentStrategy = strategySel.value;
+  }
   window.addEventListener('resize', () => Object.values(state.charts).forEach(c => c && c.resize()));
   bindIntradayEvents();
   bindStockPoolEvents();
@@ -73,7 +92,7 @@ async function init() {
 async function loadData() {
   setConnectionStatus('connecting');
   try {
-    const data = await api('/api/dashboard');
+    const data = await api(`/api/dashboard?strategy=${getCurrentStrategy()}`);
     // 无论是否有股票数据，都先隐藏 loading 遮罩，让用户能看到 UI
     document.getElementById('loading-overlay').classList.add('hidden');
 
@@ -482,7 +501,7 @@ function renderStrategyPanel(code) {
 // ════════════════════════════
 async function loadBacktest(code) {
   try {
-    const data = await api(`/api/backtest/${code}`);
+    const data = await api(`/api/backtest/${code}?strategy=${getCurrentStrategy()}`);
     if (!data || !data.backtest) return;
 
     const bt = data.backtest;

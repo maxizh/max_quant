@@ -87,7 +87,7 @@ class BacktestResult:
 
 
 class BacktestEngine:
-    """回测引擎 v2.1 — ATR浮动止损 + 风险预算仓位 + 评分动量"""
+    """回测引擎 v2.2 — 支持多策略切换"""
 
     COMMISSION_RATE = 0.00025
     STAMP_TAX_RATE = 0.001
@@ -102,10 +102,11 @@ class BacktestEngine:
                  risk_per_trade_pct: float = 2.0,
                  atr_stop_multiplier: float = 2.0,
                  atr_take_profit_multiplier: float = 3.0,
-                 trailing_stop: bool = True,             # 浮动止损
-                 trailing_atr_mult: float = 2.0,         # 浮动=当前价-2*ATR
+                 trailing_stop: bool = True,
+                 trailing_atr_mult: float = 2.0,
                  max_positions: int = 3,
-                 max_position_pct: float = 95.0):
+                 max_position_pct: float = 95.0,
+                 strategy_type: str = "mean_reversion"):  # "mean_reversion" or "trend_following"
         self.initial_capital = initial_capital
         self.buy_threshold = buy_threshold
         self.sell_threshold = sell_threshold
@@ -116,6 +117,7 @@ class BacktestEngine:
         self.trailing_atr_mult = trailing_atr_mult
         self.max_positions = max_positions
         self.max_position_pct = max_position_pct
+        self.strategy_type = strategy_type
 
         self.trades: List[TradeRecord] = []
 
