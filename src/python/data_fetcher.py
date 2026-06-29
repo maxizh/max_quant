@@ -88,22 +88,20 @@ class DataFetcher:
         
         return True
 
-    def _fetch_from_tencent(self, code: str, start_date: str, 
-                             end_date: str = None, adjust: str = "qfq") -> pd.DataFrame:
+    def _fetch_from_tencent(self, code: str, adjust: str = "qfq") -> pd.DataFrame:
         """
-        从腾讯API获取K线数据（内部方法）
+        从腾讯API获取最新K线数据（内部方法）
         返回 DataFrame，失败则抛异常
+        注意：腾讯API不支持指定日期范围，始终拉取最新 1200 根 bar
         """
         clean = str(code).strip().ljust(6, '0')
         tcode = self._tencent_code(clean)
         
-        # 构造URL：指定起始日期
-        # 腾讯API格式: param=sh600519,day,20220101,20260101,1200,qfq
-        end = end_date or datetime.now().strftime("%Y%m%d")
+        # 构造URL：不指定日期范围，拉取最新 1200 根 bar
         url = (f"{TENCENT_KLINE_URL}?_var=kline_day&"
-               f"param={tcode},day,{start_date},{end},1200,{adjust}")
+               f"param={tcode},day,,,1200,{adjust}")
         
-        logger.info(f"Fetching {clean} from Tencent: {start_date} ~ {end}")
+        logger.info(f"Fetching {clean} from Tencent (latest 1200 bars)...")
         
         for attempt in range(3):
             try:
@@ -124,12 +122,12 @@ class DataFetcher:
                 if not bars:
                     raise ValueError(f"No bars returned for {clean}")
                 
+                # 腾讯格式: [date, open, close, high, low, volume, amount?]
+                # 注意: close在high/low之前！
                 records = []
                 for row in bars:
                     try:
                         d = str(row[0])
-                        if d < start_date:
-                            continue
                         records.append({
                             "date": d,
                             "open": float(str(row[1])),
@@ -190,13 +188,11 @@ class DataFetcher:
                 return df_cached.sort_values("date").reset_index(drop=True)
             else:
                 logger.info(f"Cache behind for {clean}: {last_str}, fetching incremental...")
-                # 增量更新：从 last_date+1 开始拉取
-                inc_start = (last_date + timedelta(days=1)).strftime("%Y%m%d")
+                # 增量更新：拉取最新 1200 根 bar，然后与缓存合并
                 try:
-                    df_inc = self._fetch_from_tencent(clean, start_date=inc_start, 
-                                                       end_date=end_date or today.strftime("%Y%m%d"),
-                                                       adjust=adjust)
+                    df_inc = self._fetch_from_tencent(clean, adjust)
                     if len(df_inc) > 0:
+                        # 合并缓存数据和增量数据
                         df_merged = pd.concat([df_cached, df_inc], ignore_index=True)
                         df_merged = df_merged.drop_duplicates(subset=["date"], keep="last")
                         df_merged = df_merged.sort_values("date").reset_index(drop=True)
@@ -209,9 +205,7 @@ class DataFetcher:
 
         # ── 腾讯行情API（通过辅助方法）──
         try:
-            df = self._fetch_from_tencent(clean, start_date, 
-                                         end_date or datetime.now().strftime("%Y%m%d"), 
-                                         adjust)
+            df = self._fetch_from_tencent(clean, adjust)
             df.to_csv(cache_file, index=False)
             logger.info(f"✅ {clean} {len(df)} bars "
                         f"({df['date'].iloc[0].strftime('%Y-%m-%d')} ~ "
