@@ -86,6 +86,9 @@ async function init() {
   window.addEventListener('resize', () => Object.values(state.charts).forEach(c => c && c.resize()));
   bindIntradayEvents();
   bindStockPoolEvents();
+
+  // 静默刷新数据（后台执行，不阻塞 UI）
+  setTimeout(() => refreshSilently(), 1500);
 }
 
 // ── Data Loading ──
@@ -126,6 +129,26 @@ async function refreshAllData() {
     if (state.activeCode) selectStock(state.activeCode);
   } catch (e) {
     showError('刷新失败: ' + e.message);
+  }
+}
+
+async function refreshSilently() {
+  """
+  静默刷新数据（不显示 loading，不阻塞 UI）
+  在 init() 中调用，让 App 启动时自动在后台更新数据
+  """
+  try {
+    setConnectionStatus('connecting');
+    const resp = await api('/api/refresh?silent=1');
+    console.log('[Refresh] silent refresh complete', resp);
+    // 静默重新加载数据
+    await loadData();
+    if (state.activeCode) selectStock(state.activeCode);
+    setConnectionStatus('connected');
+    console.log('[Refresh] data reloaded after silent refresh');
+  } catch (e) {
+    console.warn('[Refresh] silent refresh failed', e.message);
+    // 静默失败，不影响用户操作
   }
 }
 
