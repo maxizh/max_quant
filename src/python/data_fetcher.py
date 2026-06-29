@@ -6,7 +6,7 @@
 """
 
 import os, json, time, logging, ssl, urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -53,58 +53,82 @@ class DataFetcher:
     def get_stock_name(self, code: str) -> str:
         return self.DEFAULT_STOCKS.get(str(code).strip().ljust(6, '0'), code)
 
-    def fetch_daily_kline(self, code: str, start_date: str = "20220101",
-                          end_date: str = None, adjust: str = "qfq") -> pd.DataFrame:
+    def _is_trading_day_behind(self, last_date: pd.Timestamp) -> bool:
         """
-        获取前复权日K线 → DataFrame
-        列: [date, open, high, low, close, volume, amount]
+        判断缓存是否落后（需要更新）
+        规则：
+        - 如果 last_date 距离今天 <= 1天，不需要更新
+        - 如果 last_date 是今天或昨天（考虑周末），不需要更新
+        - 否则，需要更新
+        """
+        today = datetime.now().date()
+        last = last_date.date()
+        
+        # 计算最近一个交易日
+        # 简单规则：如果今天是周一到周五，最近交易日是今天（如果开盘了）或昨天
+        # 如果今天是周六或周日，最近交易日是上周五
+        days_behind = (today - last).days
+        
+        # 如果缓存是今天或昨天，不需要更新
+        if days_behind <= 1:
+            return False
+        
+        # 如果今天是周日（6）或周六（5），最近交易日是上周五
+        # 如果缓存日期 >= 上周五，不需要更新
+        weekday = today.weekday()  # 0=周一, 6=周日
+        if weekday >= 5:  # 周六或周日
+            last_friday = today - timedelta(days=(weekday - 4))
+            if last >= last_friday:
+                return False
+        
+        # 如果缓存是本周五的数据，而今天是周一，允许3天偏差
+        if weekday == 0:  # 周一
+            if last >= (today - timedelta(days=3)):
+                return False
+        
+        return True
+
+    def _fetch_from_tencent(self, code: str, start_date: str, 
+                             end_date: str = None, adjust: str = "qfq") -> pd.DataFrame:
+        """
+        从腾讯API获取K线数据（内部方法）
+        返回 DataFrame，失败则抛异常
         """
         clean = str(code).strip().ljust(6, '0')
-        cache_file = self.cache_dir / f"daily_{clean}_{adjust}.csv"
-
-        # ── 缓存命中 ──
-        if cache_file.exists():
-            df_cached = pd.read_csv(cache_file, parse_dates=["date"])
-            last_str = df_cached["date"].max().strftime("%Y%m%d")
-            if last_str >= start_date[:8]:
-                logger.info(f"Cache hit {clean}, {len(df_cached)} rows → {last_str[:8]}")
-                return df_cached.sort_values("date").reset_index(drop=True)
-
-        # ── 腾讯行情API ──
         tcode = self._tencent_code(clean)
+        
+        # 构造URL：指定起始日期
+        # 腾讯API格式: param=sh600519,day,20220101,20260101,1200,qfq
+        end = end_date or datetime.now().strftime("%Y%m%d")
         url = (f"{TENCENT_KLINE_URL}?_var=kline_day&"
-               f"param={tcode},day,,,1200,{adjust}")
-
-        logger.info(f"Fetching {clean} ({tcode}) from Tencent API...")
-
+               f"param={tcode},day,{start_date},{end},1200,{adjust}")
+        
+        logger.info(f"Fetching {clean} from Tencent: {start_date} ~ {end}")
+        
         for attempt in range(3):
             try:
                 req = urllib.request.Request(url, headers={"User-Agent": _UA})
                 resp = urllib.request.urlopen(req, timeout=15, context=_SSL_CTX)
                 raw = resp.read().decode("utf-8", errors="replace")
-
-                # 解析 JSONP: kline_day={...}
+                
                 json_str = raw.split("=", 1)[1] if "=" in raw else raw
                 data = json.loads(json_str)
-
+                
                 if data.get("code") != 0:
                     raise ValueError(f"API error: {data.get('msg', 'unknown')}")
-
-                # 数据在 data -> {tcode} -> {qfqday|day}
+                
                 stock = data["data"].get(tcode, {})
                 bar_key = "qfqday" if adjust == "qfq" else "day"
                 bars = stock.get(bar_key, stock.get("day", []))
-
+                
                 if not bars:
                     raise ValueError(f"No bars returned for {clean}")
-
-                # 腾讯格式: [date, open, close, high, low, volume, amount?]
-                # 注意: close在high/low之前！
+                
                 records = []
                 for row in bars:
                     try:
                         d = str(row[0])
-                        if d < start_date[:8]:
+                        if d < start_date:
                             continue
                         records.append({
                             "date": d,
@@ -117,24 +141,84 @@ class DataFetcher:
                         })
                     except (ValueError, IndexError, TypeError):
                         continue
-
+                
                 df = pd.DataFrame(records)
                 if len(df) == 0:
-                    raise ValueError(f"Empty data after date filter ({start_date})")
-
+                    raise ValueError(f"Empty data for {clean}")
+                
                 df["date"] = pd.to_datetime(df["date"])
                 df = df.sort_values("date").reset_index(drop=True)
-                df.to_csv(cache_file, index=False)
-
-                logger.info(f"✅ {clean} {len(df)} bars "
-                            f"({df['date'].iloc[0].strftime('%Y-%m-%d')} ~ "
-                            f"{df['date'].iloc[-1].strftime('%Y-%m-%d')})")
+                
+                logger.info(f"✅ {clean} fetched {len(df)} bars from Tencent")
                 return df
-
+                
             except Exception as e:
                 logger.warning(f"Attempt {attempt+1} for {clean}: {e}")
                 if attempt < 2:
                     time.sleep(1.5 ** attempt)
+        
+        raise RuntimeError(f"Tencent API failed for {clean} after 3 attempts")
+
+    def fetch_daily_kline(self, code: str, start_date: str = "20220101",
+                          end_date: str = None, adjust: str = "qfq") -> pd.DataFrame:
+        """
+        获取前复权日K线 → DataFrame
+        列: [date, open, high, low, close, volume, amount]
+        
+        缓存策略：
+        - 缓存存在时，检查最新日期是否落后
+        - 如果落后，增量拉取并合并
+        - 避免重复拉取全量数据
+        """
+        clean = str(code).strip().ljust(6, '0')
+        cache_file = self.cache_dir / f"daily_{clean}_{adjust}.csv"
+
+        # ── 缓存命中：检查是否需要增量更新 ──
+        if cache_file.exists():
+            df_cached = pd.read_csv(cache_file, parse_dates=["date"])
+            last_date = df_cached["date"].max()
+            last_str = last_date.strftime("%Y%m%d")
+            
+            # 判断缓存是否最新（最近一个交易日）
+            today = datetime.now()
+            # 如果缓存最新日期 >= 60天前，认为是相对新的，直接使用
+            # 但如果落后太多，需要增量更新
+            need_update = self._is_trading_day_behind(last_date)
+            
+            if not need_update:
+                logger.info(f"Cache hit {clean}, {len(df_cached)} rows → {last_str}")
+                return df_cached.sort_values("date").reset_index(drop=True)
+            else:
+                logger.info(f"Cache behind for {clean}: {last_str}, fetching incremental...")
+                # 增量更新：从 last_date+1 开始拉取
+                inc_start = (last_date + timedelta(days=1)).strftime("%Y%m%d")
+                try:
+                    df_inc = self._fetch_from_tencent(clean, start_date=inc_start, 
+                                                       end_date=end_date or today.strftime("%Y%m%d"),
+                                                       adjust=adjust)
+                    if len(df_inc) > 0:
+                        df_merged = pd.concat([df_cached, df_inc], ignore_index=True)
+                        df_merged = df_merged.drop_duplicates(subset=["date"], keep="last")
+                        df_merged = df_merged.sort_values("date").reset_index(drop=True)
+                        df_merged.to_csv(cache_file, index=False)
+                        logger.info(f"✅ {clean} incremental update: +{len(df_inc)} bars → {len(df_merged)} total")
+                        return df_merged
+                except Exception as e:
+                    logger.warning(f"Incremental update failed for {clean}: {e}, using cache")
+                return df_cached.sort_values("date").reset_index(drop=True)
+
+        # ── 腾讯行情API（通过辅助方法）──
+        try:
+            df = self._fetch_from_tencent(clean, start_date, 
+                                         end_date or datetime.now().strftime("%Y%m%d"), 
+                                         adjust)
+            df.to_csv(cache_file, index=False)
+            logger.info(f"✅ {clean} {len(df)} bars "
+                        f"({df['date'].iloc[0].strftime('%Y-%m-%d')} ~ "
+                        f"{df['date'].iloc[-1].strftime('%Y-%m-%d')})")
+            return df
+        except Exception as e:
+            logger.warning(f"Tencent API failed for {clean}: {e}, trying akshare...")
 
         # ── 最终fallback：尝试akshare ──
         try:
